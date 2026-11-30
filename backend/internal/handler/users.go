@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"html"
 	"log/slog"
 	"net/http"
 	"time"
@@ -45,6 +44,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 		Role  string `json:"role"`
+		Lang  string `json:"lang"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "email is required")
@@ -78,9 +78,6 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 
 	// Look up org name and inviter name for the invite email
 	orgName, _ := h.Store.GetOrgName(r.Context(), claims.OrgID)
-	if orgName == "" {
-		orgName = "an Inboxes workspace"
-	}
 	inviterName, _ := h.Store.GetUserName(r.Context(), claims.UserID)
 
 	// Send invite email via system Resend key
@@ -89,18 +86,12 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		from = "noreply@inboxes.net"
 		slog.Warn("users: using hardcoded noreply fallback — configure system email in settings")
 	}
-	// Escape org and inviter names — they are user-controlled and go into email HTML.
-	orgNameHTML := html.EscapeString(orgName)
-	inviterNameHTML := html.EscapeString(inviterName)
-	inviteIntro := fmt.Sprintf("You've been invited to join <strong>%s</strong> on Inboxes.", orgNameHTML)
-	if inviterName != "" {
-		inviteIntro = fmt.Sprintf("<strong>%s</strong> has invited you to join <strong>%s</strong> on Inboxes.", inviterNameHTML, orgNameHTML)
-	}
+	subject, body := inviteEmail(wantsSpanish(req.Lang), false, inviterName, orgName, fmt.Sprintf("%s/claim?token=%s", h.AppURL, token))
 	if _, err := h.ResendSvc.SystemFetch(r.Context(), "POST", "/emails", map[string]interface{}{
 		"from":    from,
 		"to":      []string{req.Email},
-		"subject": fmt.Sprintf("You're invited to %s on Inboxes", orgName),
-		"html":    fmt.Sprintf("<p>%s</p><p><a href='%s/claim?token=%s'>Accept Invitation</a></p><p>Desde el celular: abre la app CarteroPro, escribe este correo y entra con el código que te enviamos.</p>", inviteIntro, h.AppURL, token),
+		"subject": subject,
+		"html":    body,
 	}); err != nil {
 		slog.Error("users: failed to send invite email", "email", req.Email, "error", err)
 		writeError(w, http.StatusInternalServerError, "user created but invite email failed to send")
@@ -114,6 +105,11 @@ func (h *UserHandler) Reinvite(w http.ResponseWriter, r *http.Request) {
 	claims := middleware.GetCurrentUser(r.Context())
 
 	userID := chi.URLParam(r, "id")
+	// The body is optional; older clients send none.
+	var req struct {
+		Lang string `json:"lang"`
+	}
+	_ = readJSON(r, &req)
 
 	token := generateToken(32)
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
@@ -125,9 +121,7 @@ func (h *UserHandler) Reinvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reinviteOrgName, _ := h.Store.GetOrgName(r.Context(), claims.OrgID)
-	if reinviteOrgName == "" {
-		reinviteOrgName = "an Inboxes workspace"
-	}
+	subject, body := inviteEmail(wantsSpanish(req.Lang), true, "", reinviteOrgName, fmt.Sprintf("%s/claim?token=%s", h.AppURL, token))
 
 	from := h.ResendSvc.GetSystemFrom(r.Context())
 	if from == "" {
@@ -137,8 +131,8 @@ func (h *UserHandler) Reinvite(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.ResendSvc.SystemFetch(r.Context(), "POST", "/emails", map[string]interface{}{
 		"from":    from,
 		"to":      []string{email},
-		"subject": fmt.Sprintf("Reminder: You're invited to %s on Inboxes", reinviteOrgName),
-		"html":    fmt.Sprintf("<p>You've been invited to join <strong>%s</strong> on Inboxes.</p><p><a href='%s/claim?token=%s'>Accept Invitation</a></p>", html.EscapeString(reinviteOrgName), h.AppURL, token),
+		"subject": subject,
+		"html":    body,
 	}); err != nil {
 		slog.Error("users: failed to send reinvite email", "email", email, "error", err)
 		writeError(w, http.StatusInternalServerError, "reinvite email failed to send")

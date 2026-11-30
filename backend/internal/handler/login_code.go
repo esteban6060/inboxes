@@ -36,6 +36,7 @@ func (h *AuthHandler) loginCodeMAC(email, code string) string {
 func (h *AuthHandler) RequestLoginCode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Email string `json:"email"`
+		Lang  string `json:"lang"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -61,7 +62,7 @@ func (h *AuthHandler) RequestLoginCode(w http.ResponseWriter, r *http.Request) {
 	canSignIn := len(activeLoginMemberships(memberships, "")) > 0 && (h.StripeKey == "" || memberships[0].EmailVerified)
 	// An unexpired invitation also gets a code: entering it accepts the invite.
 	if err == nil && (canSignIn || hasPendingInvite(memberships)) {
-		if err := h.sendLoginCode(r, email, from); err != nil {
+		if err := h.sendLoginCode(r, email, from, wantsSpanish(req.Lang)); err != nil {
 			slog.Error("auth: could not send sign-in code", "error", err)
 		}
 	}
@@ -69,7 +70,7 @@ func (h *AuthHandler) RequestLoginCode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"message": "If that email has access, a sign-in code was sent."})
 }
 
-func (h *AuthHandler) sendLoginCode(r *http.Request, email, from string) error {
+func (h *AuthHandler) sendLoginCode(r *http.Request, email, from string, spanish bool) error {
 	number, err := rand.Int(rand.Reader, big.NewInt(100000000))
 	if err != nil {
 		return err
@@ -81,11 +82,12 @@ func (h *AuthHandler) sendLoginCode(r *http.Request, email, from string) error {
 	if err := h.RDB.Set(ctx, key, digest, loginCodeTTL).Err(); err != nil {
 		return err
 	}
+	subject, text := loginCodeEmail(spanish, code)
 	_, err = h.ResendSvc.SystemFetch(ctx, "POST", "/emails", map[string]interface{}{
 		"from":    from,
 		"to":      []string{email},
-		"subject": "Your Inboxes sign-in code",
-		"text":    "Your Inboxes sign-in code is " + code + ". It expires in 10 minutes and can be used once. If you did not request it, you can ignore this email.",
+		"subject": subject,
+		"text":    text,
 	})
 	if err != nil {
 		checkLoginCode.Run(ctx, h.RDB, []string{key}, digest, "consume")
