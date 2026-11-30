@@ -240,6 +240,8 @@ type MockStore struct {
 	HasPendingSyncJobFn     func(ctx context.Context, orgID string) (bool, error)
 	EmailExistsByResendIDFn func(ctx context.Context, orgID, resendEmailID string) (bool, error)
 	CreateFetchJobFn        func(ctx context.Context, orgID, resendEmailID, jobType string) (string, error)
+
+	ActivateInvitesFn func(ctx context.Context, email string) error
 }
 
 // ===========================================================================
@@ -330,6 +332,13 @@ func (m *MockStore) SetUndoSendSeconds(ctx context.Context, userID string, secon
 func (m *MockStore) UpdateSignature(ctx context.Context, userID, signatureHTML string) error {
 	if m.UpdateSignatureFn != nil {
 		return m.UpdateSignatureFn(ctx, userID, signatureHTML)
+	}
+	return nil
+}
+
+func (m *MockStore) ActivateInvitedMemberships(ctx context.Context, email string) error {
+	if m.ActivateInvitesFn != nil {
+		return m.ActivateInvitesFn(ctx, email)
 	}
 	return nil
 }

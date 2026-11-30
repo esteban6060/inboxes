@@ -100,7 +100,7 @@ func (h *UserHandler) Invite(w http.ResponseWriter, r *http.Request) {
 		"from":    from,
 		"to":      []string{req.Email},
 		"subject": fmt.Sprintf("You're invited to %s on Inboxes", orgName),
-		"html":    fmt.Sprintf("<p>%s</p><p><a href='%s/claim?token=%s'>Accept Invitation</a></p>", inviteIntro, h.AppURL, token),
+		"html":    fmt.Sprintf("<p>%s</p><p><a href='%s/claim?token=%s'>Accept Invitation</a></p><p>Desde el celular: abre la app CarteroPro, escribe este correo y entra con el código que te enviamos.</p>", inviteIntro, h.AppURL, token),
 	}); err != nil {
 		slog.Error("users: failed to send invite email", "email", req.Email, "error", err)
 		writeError(w, http.StatusInternalServerError, "user created but invite email failed to send")
