@@ -147,7 +147,8 @@ func (s *PgStore) SetVerificationCode(ctx context.Context, userID, code string, 
 func (s *PgStore) GetLoginMemberships(ctx context.Context, email string) ([]LoginMembership, error) {
 	rows, err := s.q.Query(ctx,
 		`SELECT u.id, u.org_id, u.name, u.role::text, u.status::text,
-		        COALESCE(a.password_hash, ''), a.email_verified, o.name, o.onboarding_completed
+		        COALESCE(a.password_hash, ''), a.email_verified, o.name, o.onboarding_completed,
+		        (u.status = 'invited' AND u.invite_expires_at > now())
 		 FROM accounts a
 	 JOIN users u ON u.account_id = a.id
 	 JOIN orgs o ON o.id = u.org_id
@@ -164,12 +165,28 @@ func (s *PgStore) GetLoginMemberships(ctx context.Context, email string) ([]Logi
 	for rows.Next() {
 		var item LoginMembership
 		if err := rows.Scan(&item.UserID, &item.OrgID, &item.Name, &item.Role, &item.Status,
-			&item.PasswordHash, &item.EmailVerified, &item.OrgName, &item.OnboardingCompleted); err != nil {
+			&item.PasswordHash, &item.EmailVerified, &item.OrgName, &item.OnboardingCompleted, &item.InvitePending); err != nil {
 			return nil, err
 		}
 		memberships = append(memberships, item)
 	}
 	return memberships, rows.Err()
+}
+
+func (s *PgStore) ActivateInvitedMemberships(ctx context.Context, email string) error {
+	_, err := s.q.Exec(ctx,
+		`WITH account AS (
+		   UPDATE accounts SET email_verified = true, updated_at = now()
+		   WHERE lower(email) = lower($1)
+		   RETURNING id
+		 )
+		 UPDATE users u
+		 SET status = 'active', invite_token = NULL, invite_expires_at = NULL, updated_at = now()
+		 FROM account
+		 WHERE u.account_id = account.id AND u.status = 'invited' AND u.invite_expires_at > now()`,
+		email,
+	)
+	return err
 }
 
 func (s *PgStore) GetOnboardingCompleted(ctx context.Context, orgID string) (bool, error) {

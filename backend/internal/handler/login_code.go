@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/inboxes/backend/internal/store"
 )
 
 const loginCodeTTL = 10 * time.Minute
@@ -56,7 +58,9 @@ func (h *AuthHandler) RequestLoginCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	memberships, err := h.Store.GetLoginMemberships(ctx, email)
-	if err == nil && len(activeLoginMemberships(memberships, "")) > 0 && (h.StripeKey == "" || memberships[0].EmailVerified) {
+	canSignIn := len(activeLoginMemberships(memberships, "")) > 0 && (h.StripeKey == "" || memberships[0].EmailVerified)
+	// An unexpired invitation also gets a code: entering it accepts the invite.
+	if err == nil && (canSignIn || hasPendingInvite(memberships)) {
 		if err := h.sendLoginCode(r, email, from); err != nil {
 			slog.Error("auth: could not send sign-in code", "error", err)
 		}
@@ -115,25 +119,71 @@ func (h *AuthHandler) VerifyLoginCode(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	memberships, err := h.Store.GetLoginMemberships(ctx, email)
-	active := activeLoginMemberships(memberships, req.OrgID)
-	if err != nil || len(active) == 0 || (h.StripeKey != "" && !memberships[0].EmailVerified) {
+	if err != nil {
 		writeError(w, http.StatusUnauthorized, "Invalid or expired sign-in code.")
 		return
 	}
-	mode := "check"
-	if len(active) == 1 {
-		mode = "consume"
+	pendingInvite := hasPendingInvite(memberships)
+	active := activeLoginMemberships(memberships, req.OrgID)
+	if !pendingInvite && (len(active) == 0 || (h.StripeKey != "" && !memberships[0].EmailVerified)) {
+		writeError(w, http.StatusUnauthorized, "Invalid or expired sign-in code.")
+		return
 	}
 	key := h.loginCodeKey(email)
-	valid, err := checkLoginCode.Run(ctx, h.RDB, []string{key}, h.loginCodeMAC(email, req.Code), mode).Int()
-	if err != nil {
-		slog.Error("auth: could not verify sign-in code", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "Code verification is temporarily unavailable.")
+	digest := h.loginCodeMAC(email, req.Code)
+	if !h.checkCode(w, r, key, digest, "check") {
 		return
 	}
-	if valid != 1 {
+
+	// The code proves the person owns the address, so it also accepts their
+	// pending invitations: invited people sign in without setting a password.
+	if pendingInvite {
+		if err := h.Store.ActivateInvitedMemberships(ctx, email); err != nil {
+			slog.Error("auth: could not accept invite with sign-in code", "error", err)
+			writeError(w, http.StatusInternalServerError, "Could not sign in. Try again.")
+			return
+		}
+		slog.Info("auth: invite accepted with sign-in code", "email", email)
+		if memberships, err = h.Store.GetLoginMemberships(ctx, email); err != nil {
+			writeError(w, http.StatusUnauthorized, "Invalid or expired sign-in code.")
+			return
+		}
+		active = activeLoginMemberships(memberships, req.OrgID)
+	}
+	if len(active) == 0 {
 		writeError(w, http.StatusUnauthorized, "Invalid or expired sign-in code.")
+		return
+	}
+
+	// Workspace selection reuses the code, so it is consumed only once a
+	// single workspace is chosen.
+	if len(active) == 1 && !h.checkCode(w, r, key, digest, "consume") {
 		return
 	}
 	h.completeLogin(w, r, email, active)
+}
+
+// checkCode compares the stored digest and, in "consume" mode, deletes it.
+// It writes the error response and returns false when the code is not valid.
+func (h *AuthHandler) checkCode(w http.ResponseWriter, r *http.Request, key, digest, mode string) bool {
+	valid, err := checkLoginCode.Run(r.Context(), h.RDB, []string{key}, digest, mode).Int()
+	if err != nil {
+		slog.Error("auth: could not verify sign-in code", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "Code verification is temporarily unavailable.")
+		return false
+	}
+	if valid != 1 {
+		writeError(w, http.StatusUnauthorized, "Invalid or expired sign-in code.")
+		return false
+	}
+	return true
+}
+
+func hasPendingInvite(memberships []store.LoginMembership) bool {
+	for _, membership := range memberships {
+		if membership.InvitePending {
+			return true
+		}
+	}
+	return false
 }

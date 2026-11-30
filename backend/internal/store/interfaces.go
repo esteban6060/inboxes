@@ -63,6 +63,9 @@ type AuthStore interface {
 	CreateWorkspaceForUser(ctx context.Context, userID, orgName string) (orgID, newUserID string, err error)
 	SetVerificationCode(ctx context.Context, userID, code string, expires time.Time) error
 	GetLoginMemberships(ctx context.Context, email string) ([]LoginMembership, error)
+	// ActivateInvitedMemberships accepts every unexpired invitation for the
+	// email and marks the account's address as verified.
+	ActivateInvitedMemberships(ctx context.Context, email string) error
 	UpdateSignature(ctx context.Context, userID, signatureHTML string) error
 	GetUndoSendSeconds(ctx context.Context, userID string) (int, error)
 	SetUndoSendSeconds(ctx context.Context, userID string, seconds int) error
@@ -91,6 +94,9 @@ type LoginMembership struct {
 	EmailVerified       bool
 	OrgName             string
 	OnboardingCompleted bool
+	// InvitePending is true for an "invited" membership whose invite has not
+	// expired yet. Only GetLoginMemberships fills it.
+	InvitePending bool
 }
 
 // ---- Threads ----

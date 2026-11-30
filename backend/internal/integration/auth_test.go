@@ -844,3 +844,50 @@ func TestAuth_LoginCodeSelectsWorkspaceAndCanOnlyBeUsedOnce(t *testing.T) {
 		t.Fatalf("expected one session from concurrent code attempts, got %d", successes)
 	}
 }
+
+func TestAuth_LoginCodeAcceptsPendingInvite(t *testing.T) {
+	h := newAuthHandler()
+	h.LoginCodeOnly = true
+	const email = "integ-invited-code@example.com"
+	orgID, _ := seedOrg(t, "Invite Workspace", "integ-invite-admin@example.com", "Password1")
+	t.Cleanup(func() { cleanupOrg(t, orgID) })
+	ctx := context.Background()
+	if _, err := testStore.InsertInvitedUser(ctx, orgID, email, "Invited", "member", "invite-code-token", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	delivered := make(chan string, 1)
+	resend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Text string `json:"text"`
+		}
+		json.NewDecoder(r.Body).Decode(&payload)
+		delivered <- payload.Text
+		w.Write([]byte(`{"id":"test-invite-code"}`))
+	}))
+	defer resend.Close()
+	defer service.SetResendBaseURLForTest(resend.URL)()
+	h.ResendSvc = service.NewResendService(testEncSvc, testPool, "re_test", "noreply@example.com")
+
+	post := func(handle http.HandlerFunc, payload map[string]string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		w := httptest.NewRecorder()
+		handle(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body))))
+		return w
+	}
+	if w := post(h.RequestLoginCode, map[string]string{"email": email}); w.Code != http.StatusOK || len(delivered) != 1 {
+		t.Fatalf("invited person got no code: %d", w.Code)
+	}
+	code := regexp.MustCompile(`\b[0-9]{8}\b`).FindString(<-delivered)
+	w := post(h.VerifyLoginCode, map[string]string{"email": email, "code": code})
+	if w.Code != http.StatusOK || len(w.Result().Cookies()) == 0 || !strings.Contains(w.Body.String(), orgID) {
+		t.Fatalf("invited person could not sign in: %d %s", w.Code, w.Body.String())
+	}
+	memberships, err := testStore.GetLoginMemberships(ctx, email)
+	if err != nil || len(memberships) != 1 || memberships[0].Status != "active" || !memberships[0].EmailVerified || memberships[0].InvitePending {
+		t.Fatalf("invite was not accepted: %+v %v", memberships, err)
+	}
+	if w := post(h.VerifyLoginCode, map[string]string{"email": email, "code": code}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("code was reusable: %d", w.Code)
+	}
+}
