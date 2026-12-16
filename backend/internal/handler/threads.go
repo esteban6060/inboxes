@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -39,6 +40,7 @@ func (h *ThreadHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
+	role := claims.Role
 	var aliasAddrs []string
 	if claims.Role != "admin" {
 		addrs, _ := h.Store.GetUserAliasAddresses(ctx, claims.UserID)
@@ -48,7 +50,24 @@ func (h *ThreadHandler) List(w http.ResponseWriter, r *http.Request) {
 		aliasAddrs = addrs
 	}
 
-	threads, total, err := h.Store.ListThreads(ctx, claims.OrgID, label, domainID, claims.Role, aliasAddrs, page, limit)
+	// Optional single-mailbox view: only threads of one address. Members may
+	// only ask for an address they were given; anything else returns nothing.
+	if alias := strings.TrimSpace(r.URL.Query().Get("alias")); alias != "" {
+		allowed := []string{}
+		if claims.Role == "admin" {
+			allowed = []string{alias}
+		} else {
+			for _, addr := range aliasAddrs {
+				if strings.EqualFold(addr, alias) {
+					allowed = []string{addr}
+				}
+			}
+		}
+		aliasAddrs = allowed
+		role = "member" // apply the alias-label filter for admins too
+	}
+
+	threads, total, err := h.Store.ListThreads(ctx, claims.OrgID, label, domainID, role, aliasAddrs, page, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to fetch threads")
 		return
