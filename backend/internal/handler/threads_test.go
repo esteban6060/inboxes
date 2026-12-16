@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1021,5 +1022,48 @@ func TestBulkArchive_Success(t *testing.T) {
 	}
 	if resp["affected"].(float64) != 2 {
 		t.Errorf("BulkArchive: affected = %v, want 2", resp["affected"])
+	}
+}
+
+func TestThreadList_AliasFilter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, role, alias string
+		wantAddrs        []string
+	}{
+		{"admin sees one mailbox", "admin", "ventas@test.com", []string{"ventas@test.com"}},
+		{"member own mailbox", "member", "USER@test.com", []string{"user@test.com"}},
+		{"member foreign mailbox", "member", "boss@test.com", []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotRole string
+			var gotAddrs []string
+			h := &ThreadHandler{
+				Store: &store.MockStore{
+					GetUserAliasAddressesFn: func(ctx context.Context, userID string) ([]string, error) {
+						return []string{"user@test.com"}, nil
+					},
+					ListThreadsFn: func(ctx context.Context, orgID, label, domainID, role string, aliasAddrs []string, page, limit int) ([]map[string]any, int, error) {
+						gotRole, gotAddrs = role, aliasAddrs
+						return nil, 0, nil
+					},
+				},
+				Bus: event.NewBus(nil, nil),
+			}
+			req := httptest.NewRequest("GET", "/threads?label=inbox&alias="+tc.alias, nil)
+			req = withClaims(req, "user1", "org1", tc.role)
+			w := httptest.NewRecorder()
+			h.List(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status %d", w.Code)
+			}
+			if gotRole != "member" {
+				t.Errorf("role passed to store = %q, want member (alias filter on)", gotRole)
+			}
+			if fmt.Sprint(gotAddrs) != fmt.Sprint(tc.wantAddrs) || gotAddrs == nil {
+				t.Errorf("aliasAddrs = %v, want %v", gotAddrs, tc.wantAddrs)
+			}
+		})
 	}
 }
